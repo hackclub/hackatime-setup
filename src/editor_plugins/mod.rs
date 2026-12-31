@@ -1,4 +1,5 @@
 mod jetbrains;
+mod micro;
 mod utils;
 mod vscode;
 mod zed;
@@ -12,6 +13,7 @@ mod xcode;
 use color_eyre::Result;
 
 pub use jetbrains::JetBrainsFamily;
+pub use micro::Micro;
 #[cfg(not(windows))]
 pub use terminal::TerminalWakaTime;
 pub use vscode::VsCodeFamily;
@@ -81,6 +83,7 @@ pub fn all_editors() -> Vec<Box<dyn EditorPlugin>> {
         Box::new(Xcode),
         // Zed
         Box::new(Zed),
+        Box::new(Micro),
         // Terminal (bash, zsh, fish)
         #[cfg(not(windows))]
         Box::new(TerminalWakaTime),

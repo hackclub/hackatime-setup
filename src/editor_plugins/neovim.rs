@@ -81,18 +81,32 @@ impl Neovim {
     }
 
     fn put_in_place(new: &Path, site: &Path) -> Result<()> {
-        let lua = site.join("lua").join("hackatime");
-        fs::create_dir_all(site.join("lua"))?;
-        fs::create_dir_all(site.join("plugin"))?;
-        if lua.exists() {
-            fs::rename(&lua, new.join("old"))?;
-        }
-        fs::rename(new.join("lua").join("hackatime"), &lua)?;
-        fs::rename(
-            new.join("plugin").join("hackatime.lua"),
-            site.join("plugin").join("hackatime.lua"),
-        )?;
-        Ok(())
+        let parts = [("lua", "hackatime"), ("plugin", "hackatime.lua")];
+        let old = new.join("old");
+        let replace = || -> std::io::Result<()> {
+            for (folder, name) in parts {
+                let current = site.join(folder).join(name);
+                fs::create_dir_all(site.join(folder))?;
+                fs::create_dir_all(old.join(folder))?;
+                if current.exists() {
+                    fs::rename(&current, old.join(folder).join(name))?;
+                }
+                fs::rename(new.join(folder).join(name), &current)?;
+            }
+            Ok(())
+        };
+
+        replace().map_err(|e| {
+            for (folder, name) in parts {
+                let current = site.join(folder).join(name);
+                let saved = old.join(folder).join(name);
+                if saved.exists() {
+                    let _ = fs::rename(&current, new.join(folder).join(name));
+                    let _ = fs::rename(&saved, &current);
+                }
+            }
+            eyre!("Failed to replace the plugin: {e}")
+        })
     }
 
     fn install_with(nvim: &Path) -> Result<Option<String>> {
@@ -199,5 +213,25 @@ mod tests {
         assert_eq!(fs::read_to_string(lua.join("init.lua")).unwrap(), "2");
         let start = site.path().join("plugin/hackatime.lua");
         assert_eq!(fs::read_to_string(start).unwrap(), "2");
+    }
+
+    #[test]
+    fn put_in_place_brings_the_older_plugin_back_when_it_fails() {
+        let site = tempfile::tempdir().unwrap();
+        let lua = site.path().join("lua/hackatime");
+        let start = site.path().join("plugin/hackatime.lua");
+        fs::create_dir_all(&lua).unwrap();
+        fs::create_dir_all(site.path().join("plugin")).unwrap();
+        fs::write(lua.join("init.lua"), "1").unwrap();
+        fs::write(&start, "1").unwrap();
+
+        let new = tempfile::tempdir_in(site.path()).unwrap();
+        fs::create_dir_all(new.path().join("lua/hackatime")).unwrap();
+        fs::write(new.path().join("lua/hackatime/init.lua"), "2").unwrap();
+        assert!(Neovim::put_in_place(new.path(), site.path()).is_err());
+        drop(new);
+
+        assert_eq!(fs::read_to_string(lua.join("init.lua")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(start).unwrap(), "1");
     }
 }

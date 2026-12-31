@@ -11,12 +11,14 @@ use super::utils::{download, is_process_running, parse_version, run_with_timeout
 
 const DOWNLOAD_URL: &str =
     "https://github.com/hackclub/blender-hackatime/releases/latest/download/blender-hackatime.zip";
-const CHECK_SCRIPT: &str = "import addon_utils, pathlib, sys, zipfile; \
+const CHECK_SCRIPT: &str = "import addon_utils, bpy, pathlib, sys, zipfile; \
     name = 'bl_ext.user_default.blender_hackatime'; \
     manifest = pathlib.Path(sys.modules[name].__file__).with_name('blender_manifest.toml'); \
     wanted = zipfile.ZipFile(sys.argv[-1]).read(manifest.name); \
-    print('\\nhackatime is on' if all(addon_utils.check(name)) and manifest.read_bytes() == wanted else '')";
+    print('\\nhackatime is on' if all(addon_utils.check(name)) and manifest.read_bytes() == wanted else ''); \
+    print('' if bpy.app.online_access else 'blender is offline')";
 const CHECK_PASSED: &str = "hackatime is on";
+const CHECK_OFFLINE: &str = "blender is offline";
 
 pub struct Blender;
 
@@ -84,7 +86,8 @@ impl Blender {
         parse_version(output.lines().find(|line| line.starts_with("Blender "))?)
     }
 
-    fn install_into(blender: &Path, version: &str, zip: &Path) -> Result<()> {
+    /// Returns whether Blender lets add-ons use the internet.
+    fn install_into(blender: &Path, version: &str, zip: &Path) -> Result<bool> {
         let mut command = Command::new(blender);
         command
             .args(["--command", "extension", "install-file"])
@@ -98,7 +101,7 @@ impl Blender {
             .arg(zip);
         let (_, check) = run_with_timeout(&mut command)?;
         if check.lines().any(|line| line == CHECK_PASSED) {
-            return Ok(());
+            return Ok(!check.lines().any(|line| line == CHECK_OFFLINE));
         }
 
         let reason = output
@@ -143,6 +146,7 @@ impl Blender {
         }
 
         let mut is_installed = false;
+        let mut is_online = true;
         if !supported.is_empty() {
             let cache = dirs::cache_dir().ok_or_else(|| eyre!("Could not find a folder to use"))?;
             fs::create_dir_all(&cache)?;
@@ -152,12 +156,21 @@ impl Blender {
 
             for (blender, version) in &supported {
                 match Self::install_into(blender, version, &zip) {
-                    Ok(()) => is_installed = true,
+                    Ok(online) => {
+                        is_installed = true;
+                        is_online &= online;
+                    }
                     Err(e) => problems.push(e.to_string()),
                 }
             }
         }
 
+        if is_installed && !is_online {
+            problems.push(
+                "Open Blender and click \"Allow Online Access\" at the bottom of the window. Hackatime can't send your time until then"
+                    .to_string(),
+            );
+        }
         let problems = problems.join(". ");
         if !is_installed {
             return Err(eyre!(problems));

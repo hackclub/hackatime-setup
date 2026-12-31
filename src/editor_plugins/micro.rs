@@ -53,6 +53,10 @@ impl Micro {
         Ok(root.to_string())
     }
 
+    fn has_checked_for_update(output: &str) -> bool {
+        output.contains("Nothing to install") || output.contains("plugins installed")
+    }
+
     fn install_with(micro: &Path, config_dir: &Path) -> Result<Option<String>> {
         let run = |args: &[&str]| {
             let mut command = Command::new(micro);
@@ -86,8 +90,14 @@ impl Micro {
 
         let plugins = config_dir.join("plug");
         let plugin = plugins.join("hackatime").join("hackatime.lua");
+        let mut warnings = Vec::new();
         if plugin.exists() {
-            run(&["-plugin", "update", "hackatime"])?;
+            let output = run(&["-plugin", "update", "hackatime"])?;
+            if !Self::has_checked_for_update(&output) {
+                warnings.push(
+                    "Could not look for an update. Check your internet and run this setup again.",
+                );
+            }
         } else {
             let output = run(&["-plugin", "install", "hackatime"])?;
             if !plugin.exists() {
@@ -95,16 +105,15 @@ impl Micro {
             }
         }
 
-        if !plugins.join("wakatime").exists() {
-            return Ok(None);
+        if plugins.join("wakatime").exists() {
+            run(&["-plugin", "remove", "wakatime"])?;
+            warnings.push(if plugins.join("wakatime").exists() {
+                "Remove Micro's wakatime plugin. Hackatime won't record while it is installed."
+            } else {
+                "Removed Micro's wakatime plugin, because Hackatime replaces it."
+            });
         }
-        run(&["-plugin", "remove", "wakatime"])?;
-        Ok(Some(if plugins.join("wakatime").exists() {
-            "Remove Micro's wakatime plugin. Hackatime won't record while it is installed."
-                .to_string()
-        } else {
-            "Removed Micro's wakatime plugin, because Hackatime replaces it.".to_string()
-        }))
+        Ok(Some(warnings.join(" ")).filter(|text| !text.is_empty()))
     }
 }
 
@@ -147,6 +156,20 @@ mod tests {
     fn add_plugin_repo_changes_nothing_the_second_time() {
         let once = Micro::add_plugin_repo("{\"tabsize\": 2}").unwrap();
         assert_eq!(Micro::add_plugin_repo(&once).unwrap(), once);
+    }
+
+    #[test]
+    fn has_checked_for_update_reads_what_micro_prints() {
+        let checking = "Checking for plugin updates\n";
+        for end in [
+            "Nothing to install / update",
+            "One or more plugins installed.",
+        ] {
+            assert!(Micro::has_checked_for_update(&format!("{checking}{end}")));
+        }
+        assert!(!Micro::has_checked_for_update(&format!(
+            "{checking}Failed to query plugin repository:\nunable to find a matching version for \"hackatime\""
+        )));
     }
 
     #[test]

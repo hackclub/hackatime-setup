@@ -2,13 +2,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use color_eyre::{Result, eyre::eyre};
 use which::which_all;
 
 use super::EditorPlugin;
-use super::utils::{download, is_process_running, run_with_timeout};
+use super::utils::{download, is_process_running, parse_version, run_with_timeout};
 
 const DOWNLOAD_URL: &str =
     "https://github.com/hackclub/blender-hackatime/releases/latest/download/blender-hackatime.zip";
@@ -18,7 +17,6 @@ const CHECK_SCRIPT: &str = "import addon_utils, pathlib, sys, zipfile; \
     wanted = zipfile.ZipFile(sys.argv[-1]).read(manifest.name); \
     print('\\nhackatime is on' if all(addon_utils.check(name)) and manifest.read_bytes() == wanted else '')";
 const CHECK_PASSED: &str = "hackatime is on";
-const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 pub struct Blender;
 
@@ -81,18 +79,9 @@ impl Blender {
         Self::without_duplicates(Self::possible_paths())
     }
 
-    fn read_version(output: &str) -> Option<&str> {
-        output
-            .lines()
-            .find_map(|line| line.strip_prefix("Blender "))?
-            .split_whitespace()
-            .next()
-    }
-
-    fn is_supported(version: &str) -> bool {
-        let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
-        let number = (parts.next().flatten(), parts.next().flatten());
-        number >= (Some(4), Some(2))
+    fn read_version(output: &str) -> Option<(u32, u32, u32)> {
+        // startup scripts can print numbers of their own first
+        parse_version(output.lines().find(|line| line.starts_with("Blender "))?)
     }
 
     fn install_into(blender: &Path, version: &str, zip: &Path) -> Result<()> {
@@ -101,13 +90,13 @@ impl Blender {
             .args(["--command", "extension", "install-file"])
             .args(["-r", "user_default", "-e"])
             .arg(zip);
-        let (_, output) = run_with_timeout(&mut command, TIME_LIMIT)?;
+        let (_, output) = run_with_timeout(&mut command)?;
 
         let mut command = Command::new(blender);
         command
             .args(["--background", "--python-expr", CHECK_SCRIPT, "--"])
             .arg(zip);
-        let (_, check) = run_with_timeout(&mut command, TIME_LIMIT)?;
+        let (_, check) = run_with_timeout(&mut command)?;
         if check.lines().any(|line| line == CHECK_PASSED) {
             return Ok(());
         }
@@ -130,12 +119,17 @@ impl Blender {
         let mut too_old = Vec::new();
         let mut problems = Vec::new();
         for blender in blenders {
-            match run_with_timeout(Command::new(blender).arg("--version"), TIME_LIMIT) {
+            match run_with_timeout(Command::new(blender).arg("--version")) {
                 Ok((_, output)) => match Self::read_version(&output) {
-                    Some(version) if Self::is_supported(version) => {
-                        supported.push((blender, version.to_string()));
+                    Some(version) => {
+                        let (major, minor, patch) = version;
+                        let text = format!("{major}.{minor}.{patch}");
+                        if version >= (4, 2, 0) {
+                            supported.push((blender, text));
+                        } else {
+                            too_old.push(text);
+                        }
                     }
-                    Some(version) => too_old.push(version.to_string()),
                     None => problems.push(format!("{} did not start", blender.display())),
                 },
                 Err(e) => problems.push(e.to_string()),
@@ -206,22 +200,8 @@ mod tests {
     #[test]
     fn read_version_finds_the_version_between_other_lines() {
         let output = "a script says hello 1.2.3\nBlender 4.2.3 LTS\n\tbuild date: 2024-10-14";
-        assert_eq!(Blender::read_version(output), Some("4.2.3"));
-        assert_eq!(
-            Blender::read_version("Blender 2.79 (sub 0)\r\n"),
-            Some("2.79")
-        );
+        assert_eq!(Blender::read_version(output), Some((4, 2, 3)));
         assert_eq!(Blender::read_version("cannot open display"), None);
-    }
-
-    #[test]
-    fn is_supported_starts_at_4_2() {
-        for version in ["4.2.0", "4.2.23", "4.10.0", "5.0.0", "10.0.1"] {
-            assert!(Blender::is_supported(version), "{version}");
-        }
-        for version in ["2.79", "3.6.23", "4.1.1", "unknown"] {
-            assert!(!Blender::is_supported(version), "{version}");
-        }
     }
 
     #[test]

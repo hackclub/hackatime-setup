@@ -1,18 +1,15 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use color_eyre::{Result, eyre::eyre};
-use jsonc_parser::{ParseOptions, cst::CstRootNode, json};
+use jsonc_parser::json;
 use which::which;
 
 use super::EditorPlugin;
-use super::utils::{parse_version, run_with_timeout};
+use super::utils::{edit_settings, require_version, run_with_timeout};
 
 const PLUGIN_REPO: &str =
     "https://raw.githubusercontent.com/hackclub/micro-hackatime/main/repo.json";
-const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 pub struct Micro;
 
@@ -28,29 +25,21 @@ impl Micro {
             .map(|dir| dir.join("micro"))
     }
 
-    fn add_plugin_repo(settings: &str) -> Result<String> {
-        let settings = if settings.trim().is_empty() {
-            "{}"
-        } else {
-            settings
-        };
-        let root = CstRootNode::parse(settings, &ParseOptions::default())
-            .map_err(|e| eyre!("Invalid settings.json: {e}"))?;
-        let repos = root
-            .object_value_or_create()
-            .ok_or_else(|| eyre!("settings.json must be an object"))?
-            .array_value_or_create("pluginrepos")
-            .ok_or_else(|| eyre!("pluginrepos in settings.json must be a list"))?;
-
-        let is_listed = repos.elements().iter().any(|repo| {
-            repo.as_string_lit()
-                .and_then(|text| text.decoded_value().ok())
-                .is_some_and(|url| url == PLUGIN_REPO)
-        });
-        if !is_listed {
-            repos.append(json!(PLUGIN_REPO));
-        }
-        Ok(root.to_string())
+    fn add_plugin_repo(settings: &Path) -> Result<()> {
+        edit_settings(settings, |object| {
+            let repos = object
+                .array_value_or_create("pluginrepos")
+                .ok_or_else(|| eyre!("pluginrepos in settings.json must be a list"))?;
+            let is_listed = repos.elements().iter().any(|repo| {
+                repo.as_string_lit()
+                    .and_then(|text| text.decoded_value().ok())
+                    .is_some_and(|url| url == PLUGIN_REPO)
+            });
+            if !is_listed {
+                repos.append(json!(PLUGIN_REPO));
+            }
+            Ok(())
+        })
     }
 
     fn has_checked_for_update(output: &str) -> bool {
@@ -58,36 +47,14 @@ impl Micro {
     }
 
     fn install_with(micro: &Path, config_dir: &Path) -> Result<Option<String>> {
+        require_version("Micro", Command::new(micro).arg("-version"), (2, 0, 14))?;
+        Self::add_plugin_repo(&config_dir.join("settings.json"))?;
+
         let run = |args: &[&str]| {
             let mut command = Command::new(micro);
             command.arg("-config-dir").arg(config_dir).args(args);
-            run_with_timeout(&mut command, TIME_LIMIT).map(|(_, output)| output)
+            run_with_timeout(&mut command).map(|(_, output)| output)
         };
-
-        let output = run(&["-version"])?;
-        let version =
-            parse_version(&output).ok_or_else(|| eyre!("Could not read Micro's version"))?;
-        if version < (2, 0, 14) {
-            let (major, minor, patch) = version;
-            return Err(eyre!(
-                "Micro 2.0.14 or newer is needed, you have {major}.{minor}.{patch}"
-            ));
-        }
-
-        let settings_path = config_dir.join("settings.json");
-        let settings = if settings_path.exists() {
-            fs::read_to_string(&settings_path)
-                .map_err(|e| eyre!("Failed to read {}: {e}", settings_path.display()))?
-        } else {
-            String::new()
-        };
-        let new_settings = Self::add_plugin_repo(&settings)?;
-        if new_settings != settings {
-            fs::create_dir_all(config_dir)?;
-            fs::write(&settings_path, new_settings)
-                .map_err(|e| eyre!("Failed to write {}: {e}", settings_path.display()))?;
-        }
-
         let plugins = config_dir.join("plug");
         let plugin = plugins.join("hackatime").join("hackatime.lua");
         let mut warnings = Vec::new();
@@ -138,24 +105,32 @@ impl EditorPlugin for Micro {
 mod tests {
     use super::*;
 
+    fn add_to(before: &str) -> Result<String> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, before)?;
+        Micro::add_plugin_repo(&path)?;
+        Ok(std::fs::read_to_string(path)?)
+    }
+
     #[test]
     fn add_plugin_repo_starts_a_new_file() {
-        let settings = Micro::add_plugin_repo("").unwrap();
+        let settings = add_to("").unwrap();
         assert!(settings.contains(&format!("\"pluginrepos\": [\"{PLUGIN_REPO}\"]")));
     }
 
     #[test]
     fn add_plugin_repo_keeps_everything_else() {
         let before = "{\n    // two spaces\n    \"tabsize\": 2,\n    \"pluginrepos\": [\"https://example.com/repo.json\"],\n}\n";
-        let after = Micro::add_plugin_repo(before).unwrap();
+        let after = add_to(before).unwrap();
         let wanted = before.replace("repo.json\"]", &format!("repo.json\", \"{PLUGIN_REPO}\"]"));
         assert_eq!(after, wanted);
     }
 
     #[test]
     fn add_plugin_repo_changes_nothing_the_second_time() {
-        let once = Micro::add_plugin_repo("{\"tabsize\": 2}").unwrap();
-        assert_eq!(Micro::add_plugin_repo(&once).unwrap(), once);
+        let once = add_to("{\"tabsize\": 2}").unwrap();
+        assert_eq!(add_to(&once).unwrap(), once);
     }
 
     #[test]
@@ -174,7 +149,7 @@ mod tests {
 
     #[test]
     fn add_plugin_repo_refuses_broken_settings() {
-        assert!(Micro::add_plugin_repo("{\"tabsize\": ").is_err());
-        assert!(Micro::add_plugin_repo("{\"pluginrepos\": \"one\"}").is_err());
+        assert!(add_to("{\"tabsize\": ").is_err());
+        assert!(add_to("{\"pluginrepos\": \"one\"}").is_err());
     }
 }

@@ -1,17 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use color_eyre::{Result, eyre::eyre};
 use which::which;
 
 use super::EditorPlugin;
-use super::utils::{download, latest_release_tag, parse_version, run_with_timeout};
+use super::utils::{download, latest_release_tag, require_version, run_with_timeout};
 
 const REPO: &str = "hackclub/neovim-hackatime";
 const GUIDE: &str = "https://hackatime.hackclub.com/docs/editors/neovim";
-const TIME_LIMIT: Duration = Duration::from_secs(60);
 const PROBE: &str = r#"lua
 local lazy = package.loaded["lazy.core.config"]
 local plugins = type(lazy) == "table" and lazy.plugins or {}
@@ -58,7 +56,7 @@ impl Neovim {
     fn probe(nvim: &Path) -> Result<Probe> {
         let mut command = Command::new(nvim);
         command.args(["--headless", "-c", &PROBE.replace('\n', " "), "-c", "qa!"]);
-        let (_, output) = run_with_timeout(&mut command, TIME_LIMIT)?;
+        let (_, output) = run_with_timeout(&mut command)?;
         Probe::parse(&output).ok_or_else(|| eyre!("Neovim did not start properly: {output}"))
     }
 
@@ -72,7 +70,7 @@ impl Neovim {
         command
             .current_dir(folder)
             .args(["-xzf", "plugin.tar.gz", "--strip-components=1"]);
-        let (unpacked, output) = run_with_timeout(&mut command, TIME_LIMIT)?;
+        let (unpacked, output) = run_with_timeout(&mut command)?;
         if unpacked {
             Ok(())
         } else {
@@ -110,16 +108,7 @@ impl Neovim {
     }
 
     fn install_with(nvim: &Path) -> Result<Option<String>> {
-        let (_, output) = run_with_timeout(Command::new(nvim).args(["--version"]), TIME_LIMIT)?;
-        let version =
-            parse_version(&output).ok_or_else(|| eyre!("Could not read Neovim's version"))?;
-        if version < (0, 10, 0) {
-            let (major, minor, patch) = version;
-            return Err(eyre!(
-                "Neovim 0.10 or newer is needed, you have {major}.{minor}.{patch}"
-            ));
-        }
-
+        require_version("Neovim", Command::new(nvim).arg("--version"), (0, 10, 0))?;
         let mut probe = Self::probe(nvim)?;
         if !probe.is_managed_elsewhere() {
             let site = probe.site_dir();

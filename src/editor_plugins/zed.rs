@@ -1,12 +1,11 @@
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use color_eyre::{Result, eyre::eyre};
-use jsonc_parser::{ParseOptions, cst::CstRootNode, json};
+use jsonc_parser::json;
 
 use super::EditorPlugin;
-use super::utils::is_process_running;
+use super::utils::{edit_settings, is_process_running};
 
 pub struct Zed;
 
@@ -83,46 +82,21 @@ impl Zed {
         }
     }
 
-    fn add_extension_to_settings(settings_path: &PathBuf) -> Result<()> {
-        let content = if settings_path.exists() {
-            let s = fs::read_to_string(settings_path)
-                .map_err(|e| eyre!("Failed to read {}: {}", settings_path.display(), e))?;
-            if s.trim().is_empty() {
-                String::from("{}")
-            } else {
-                s
+    fn add_extension_to_settings(settings_path: &Path) -> Result<()> {
+        edit_settings(settings_path, |object| {
+            let extensions = object
+                .object_value_or_create("auto_install_extensions")
+                .ok_or_else(|| eyre!("auto_install_extensions must be an object"))?;
+            match extensions.get(EXTENSION_ID) {
+                None => {
+                    extensions.append(EXTENSION_ID, json!(true));
+                }
+                Some(prop) => {
+                    prop.set_value(json!(true));
+                }
             }
-        } else {
-            String::from("{}")
-        };
-
-        let root = CstRootNode::parse(&content, &ParseOptions::default())
-            .map_err(|e| eyre!("Invalid {}: {}", settings_path.display(), e))?;
-
-        let root_obj = root
-            .object_value_or_create()
-            .ok_or_else(|| eyre!("{} root must be an object", settings_path.display()))?;
-
-        let extensions = root_obj
-            .object_value_or_create("auto_install_extensions")
-            .ok_or_else(|| eyre!("auto_install_extensions must be an object"))?;
-
-        match extensions.get(EXTENSION_ID) {
-            None => {
-                extensions.append(EXTENSION_ID, json!(true));
-            }
-            Some(prop) => {
-                prop.set_value(json!(true));
-            }
-        }
-
-        if let Some(parent) = settings_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(settings_path, root.to_string())
-            .map_err(|e| eyre!("Failed to write {}: {}", settings_path.display(), e))?;
-
-        Ok(())
+            Ok(())
+        })
     }
 }
 

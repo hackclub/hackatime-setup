@@ -7,14 +7,10 @@ use color_eyre::{Result, eyre::eyre};
 use which::which;
 
 use super::EditorPlugin;
+use super::utils::{download, latest_release_tag};
 
 const REPO: &str = "hackclub/terminal-wakatime";
 const BINARY_NAME: &str = "terminal-wakatime";
-
-#[derive(serde::Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-}
 
 pub struct TerminalWakaTime;
 
@@ -86,9 +82,8 @@ impl TerminalWakaTime {
     }
 
     fn install_latest() -> Result<PathBuf> {
-        let client = reqwest::blocking::Client::new();
-        let tag = Self::fetch_latest_tag(&client)?;
-        let bytes = Self::download_binary(&client, &tag)?;
+        let tag = latest_release_tag(REPO)?;
+        let bytes = Self::download_binary(&tag)?;
         Self::install_binary(&bytes)
     }
 
@@ -96,13 +91,12 @@ impl TerminalWakaTime {
     /// only ever replaced in place: a second copy elsewhere could end up behind
     /// the old one on PATH, so shells would keep running the old version.
     fn update_in_place(path: &Path) -> Result<()> {
-        let client = reqwest::blocking::Client::new();
-        let tag = Self::fetch_latest_tag(&client)?;
+        let tag = latest_release_tag(REPO)?;
         if Self::installed_version(path).as_deref() == Some(tag.as_str()) {
             return Ok(());
         }
 
-        let bytes = Self::download_binary(&client, &tag)?;
+        let bytes = Self::download_binary(&tag)?;
         Self::try_write_binary(path, &bytes)
     }
 
@@ -112,51 +106,11 @@ impl TerminalWakaTime {
             .any(|shell| which(shell).is_ok())
     }
 
-    fn fetch_latest_tag(client: &reqwest::blocking::Client) -> Result<String> {
-        let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-        let response = client
-            .get(&url)
-            .header(reqwest::header::USER_AGENT, "hackatime-setup")
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .map_err(|e| eyre!("Failed to fetch latest terminal-wakatime release: {e}"))?;
-
-        if !response.status().is_success() {
-            return Err(eyre!(
-                "Failed to fetch latest terminal-wakatime release (HTTP {})",
-                response.status()
-            ));
-        }
-
-        let release: GitHubRelease = response
-            .json()
-            .map_err(|e| eyre!("Failed to parse GitHub release response: {e}"))?;
-
-        Ok(release.tag_name)
-    }
-
-    fn download_binary(client: &reqwest::blocking::Client, tag: &str) -> Result<Vec<u8>> {
+    fn download_binary(tag: &str) -> Result<Vec<u8>> {
         let (os, arch) = Self::release_target()?;
-        let url =
-            format!("https://github.com/{REPO}/releases/download/{tag}/{BINARY_NAME}-{os}-{arch}");
-
-        let response = client
-            .get(&url)
-            .header(reqwest::header::USER_AGENT, "hackatime-setup")
-            .send()
-            .map_err(|e| eyre!("Failed to download terminal-wakatime: {e}"))?;
-
-        if !response.status().is_success() {
-            return Err(eyre!(
-                "Failed to download terminal-wakatime (HTTP {})",
-                response.status()
-            ));
-        }
-
-        response
-            .bytes()
-            .map(|b| b.to_vec())
-            .map_err(|e| eyre!("Failed to read terminal-wakatime download: {e}"))
+        download(&format!(
+            "https://github.com/{REPO}/releases/download/{tag}/{BINARY_NAME}-{os}-{arch}"
+        ))
     }
 
     fn install_binary(bytes: &[u8]) -> Result<PathBuf> {

@@ -12,6 +12,7 @@ Head to https://hackatime.hackclub.com/my/wakatime_setup to set it up!
 - Zed
 - Micro
 - Neovim
+- Blender
 - Xcode
 - Terminal (bash, zsh, fish)
 

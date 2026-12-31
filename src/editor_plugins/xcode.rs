@@ -124,7 +124,7 @@ impl EditorPlugin for Xcode {
             }
 
             let warning = String::from(
-                "One manual step: System Settings → Privacy & Security → Accessibility → enable \"xcode-hackatime\" (a prompt should appear). Tracking will work once that's done!",
+                "One manual step: follow the window that opened to let Hackatime see Xcode. Tracking starts once that's done!",
             );
             Ok(Some(warning))
         }

@@ -10,6 +10,9 @@ Head to https://hackatime.hackclub.com/my/wakatime_setup to set it up!
 - VSCode, Cursor, Trae, Windsurf, Antigravity
 - IntelliJ IDEs
 - Zed
+- Micro
+- Neovim
+- Blender
 - Xcode
 - Terminal (bash, zsh, fish)
 

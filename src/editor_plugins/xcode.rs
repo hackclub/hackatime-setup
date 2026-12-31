@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use color_eyre::{Result, eyre::eyre};
 
 use super::EditorPlugin;
+use super::utils::{download, run_with_timeout};
 
 const DOWNLOAD_URL: &str = "https://github.com/hackclub/xcode-hackatime/releases/latest/download/xcode-hackatime-darwin-universal.zip";
 
@@ -53,23 +54,8 @@ impl EditorPlugin for Xcode {
                 tempfile::tempdir().map_err(|e| eyre!("Failed to create temp directory: {}", e))?;
             let zip_path = tmp_dir.path().join("xcode-hackatime.zip");
 
-            let client = reqwest::blocking::Client::new();
-            let response = client
-                .get(DOWNLOAD_URL)
-                .send()
-                .map_err(|e| eyre!("Failed to download xcode-hackatime: {}", e))?;
-
-            if !response.status().is_success() {
-                return Err(eyre!(
-                    "Failed to download xcode-hackatime (HTTP {})",
-                    response.status()
-                ));
-            }
-
-            let bytes = response
-                .bytes()
-                .map_err(|e| eyre!("Failed to read download: {}", e))?;
-            fs::write(&zip_path, &bytes).map_err(|e| eyre!("Failed to write zip file: {}", e))?;
+            fs::write(&zip_path, download(DOWNLOAD_URL)?)
+                .map_err(|e| eyre!("Failed to write zip file: {}", e))?;
 
             let status = Command::new("ditto")
                 .args([
@@ -126,16 +112,11 @@ impl EditorPlugin for Xcode {
 
             // `install` copies the binary to ~/.wakatime, registers a launchd
             // agent, starts it, and downloads wakatime-cli if it's missing.
-            let status = Command::new(&binary)
-                .arg("install")
-                .output()
-                .map_err(|e| eyre!("Failed to run xcode-hackatime install: {}", e))?;
-            if !status.status.success() {
-                return Err(eyre!(
-                    "xcode-hackatime install failed: {}{}",
-                    String::from_utf8_lossy(&status.stdout),
-                    String::from_utf8_lossy(&status.stderr)
-                ));
+            // It leaves an onboarding window open that inherits our output, so
+            // don't wait on a pipe here.
+            let (installed, output) = run_with_timeout(Command::new(&binary).arg("install"))?;
+            if !installed {
+                return Err(eyre!("xcode-hackatime install failed: {output}"));
             }
 
             if !Self::agent_path().exists() {
@@ -143,7 +124,7 @@ impl EditorPlugin for Xcode {
             }
 
             let warning = String::from(
-                "One manual step: System Settings → Privacy & Security → Accessibility → enable \"xcode-hackatime\" (a prompt should appear). Tracking will work once that's done!",
+                "One manual step: follow the window that opened to let Hackatime see Xcode. Tracking starts once that's done!",
             );
             Ok(Some(warning))
         }
